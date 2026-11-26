@@ -18,6 +18,7 @@ const userAttributes = [
   "is_ldap",
   "microsoft_payload",
   "mfa_enabled",
+  "is_cfo",
   "is_active",
 ];
 const text = (value) => String(value ?? "").trim();
@@ -52,6 +53,7 @@ const serialize = (user) => {
   is_ldap: user.is_ldap,
   microsoft_payload: user.microsoft_payload,
   mfa_enabled: user.mfa_enabled,
+  is_cfo: Boolean(user.is_cfo),
   is_active: user.is_active,
   companyIds: (user.companies || [])
     .map((company) => Number(company.id))
@@ -369,6 +371,7 @@ const createUser = async (req, res, next) => {
     });
     const isProvider = !Boolean(is_ldap) &&
       (Boolean(mfa_enabled) || roles.some(isProviderRole));
+    if (flag(req.body.is_cfo) === true && isProvider) return res.status(400).json({ code: -1, message: "El usuario CFO debe ser interno." });
     const temporaryPassword = isProvider
       ? crypto.randomBytes(9).toString("base64url")
       : null;
@@ -386,6 +389,7 @@ const createUser = async (req, res, next) => {
           role_id: primaryRoleId,
           is_ldap: Boolean(is_ldap),
           mfa_enabled: isProvider || Boolean(mfa_enabled),
+          is_cfo: flag(req.body.is_cfo) === true ? true : null,
           is_active: Boolean(is_active),
           status: isProvider ? "pending" : Boolean(is_active) ? "active" : "inactive",
           password_hash: temporaryPassword
@@ -419,6 +423,7 @@ const createUser = async (req, res, next) => {
       .status(201)
       .json({ code: 1, message: "Success", data: serialize(user) });
   } catch (error) {
+    if (error.name === "SequelizeUniqueConstraintError" && (error.fields?.is_cfo !== undefined || error.parent?.message?.includes("users_unique_cfo"))) return res.status(409).json({ code: -1, message: "Ya existe un usuario asignado como CFO. Desmarca primero al usuario actual." });
     next(error);
   }
 };
@@ -457,6 +462,7 @@ const updateUser = async (req, res, next) => {
         .status(400)
         .json({ code: -1, message: "El rol seleccionado no existe" });
     const updates = {};
+    if (body.is_cfo !== undefined) updates.is_cfo = flag(body.is_cfo) === true ? true : null;
     for (const key of [
       "name",
       "role_id",
@@ -475,6 +481,12 @@ const updateUser = async (req, res, next) => {
       updates.email = text(body.email).toLowerCase();
     if (updates.is_active !== undefined && !user.temporary_password)
       updates.status = updates.is_active ? "active" : "inactive";
+    if (updates.is_cfo === true || (updates.is_cfo === undefined && user.is_cfo)) {
+      const selectedRoles = await Role.findAll({ where: { id: { [Op.in]: requestedRoleIds === undefined ? [Number(user.role_id)].filter(Boolean) : requestedRoleIds } }, attributes: ["id", "name"] });
+      const ldap = updates.is_ldap === undefined ? Boolean(user.is_ldap) : flag(updates.is_ldap) === true;
+      const mfa = updates.mfa_enabled === undefined ? Boolean(user.mfa_enabled) : flag(updates.mfa_enabled) === true;
+      if (selectedRoles.some(isProviderRole) || (!ldap && mfa)) return res.status(400).json({ code: -1, message: "El usuario CFO debe ser interno." });
+    }
     const updated = await User.sequelize.transaction(async (transaction) => {
       const roleIds = requestedRoleIds === undefined ? [Number(user.role_id)].filter(Boolean) : requestedRoleIds;
       await validateRoleIds(roleIds, transaction);
@@ -505,6 +517,7 @@ const updateUser = async (req, res, next) => {
     });
     res.json({ code: 1, message: "Success", data: serialize(updated) });
   } catch (error) {
+    if (error.name === "SequelizeUniqueConstraintError" && (error.fields?.is_cfo !== undefined || error.parent?.message?.includes("users_unique_cfo"))) return res.status(409).json({ code: -1, message: "Ya existe un usuario asignado como CFO. Desmarca primero al usuario actual." });
     next(error);
   }
 };
@@ -517,7 +530,10 @@ const deleteUser = async (req, res, next) => {
       return res
         .status(404)
         .json({ code: -1, message: "No encontrado", data: {} });
-    await user.destroy();
+    await User.sequelize.transaction(async (transaction) => {
+      if (user.is_cfo) await user.update({ is_cfo: null }, { transaction });
+      await user.destroy({ transaction });
+    });
     res.json({ code: 1, message: "Success", data: null });
   } catch (error) {
     next(error);
