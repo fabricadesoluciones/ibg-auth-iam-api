@@ -137,7 +137,8 @@ const buildProviderPasswordResetEmail = ({ name, temporaryPassword, loginUrl }) 
 
 const TEST_EMAIL_RECIPIENTS = new Set([
   "jherrera@fabricadesoluciones.com",
-  "david@ibg.com",
+  "notificacionesportalfd@ibgp.com.mx",
+  "ebecerril@ibgp.com.mx",
 ]);
 const parseRecipients = (value) =>
   String(value || "")
@@ -156,10 +157,11 @@ const resolveRecipients = (recipient) => {
       "SEND_EMAIL_TEST esta habilitado pero SEND_EMAIL_TEST_TO no esta configurado",
     );
   }
-  if (testRecipients.some((recipient) => !TEST_EMAIL_RECIPIENTS.has(recipient))) {
-    throw new Error("SEND_EMAIL_TEST_TO contiene destinatarios no autorizados");
-  }
-  return testRecipients;
+  const unauthorized = testRecipients.filter((recipient) => !TEST_EMAIL_RECIPIENTS.has(recipient));
+  if (unauthorized.length) console.warn("Destinatarios de prueba no autorizados:", unauthorized);
+  const authorized = testRecipients.filter((recipient) => TEST_EMAIL_RECIPIENTS.has(recipient));
+  if (!authorized.length) throw new Error("SEND_EMAIL_TEST_TO no contiene destinatarios autorizados");
+  return authorized;
 };
 
 const getSmtpTransport = () => {
@@ -195,13 +197,19 @@ const sendEmail = async ({ to, subject, text, html }) => {
     throw new Error("SMTP_FROM no configurado para el envio de correo");
 
   const transport = getSmtpTransport() || getSesTransport();
-  return transport.sendMail({
-    from,
-    to: resolveRecipients(to),
-    subject,
-    text,
-    html,
-  });
+  const recipients = resolveRecipients(to);
+  if (!recipients.length) throw new Error("No hay destinatarios de correo");
+  const results = await Promise.allSettled(recipients.map(async (recipient) => {
+    const result = await transport.sendMail({ from, to: recipient, subject, text, html });
+    if (result.rejected?.length) throw new Error(`Destinatario rechazado: ${recipient}`);
+    return result;
+  }));
+  const failed = results.flatMap((result, index) => result.status === "rejected"
+    ? [{ recipient: recipients[index], error: result.reason?.message || "Error de envio" }] : []);
+  if (failed.length) console.warn("Error enviando correo a destinatarios:", failed);
+  const delivered = results.filter((result) => result.status === "fulfilled");
+  if (!delivered.length) throw new Error("No se pudo enviar el correo a ningun destinatario");
+  return delivered[0].value;
 };
 
 module.exports = {
