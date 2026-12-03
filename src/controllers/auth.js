@@ -73,12 +73,10 @@ const sign = (payload, expiresIn = process.env.JWT_EXPIRES_IN || "1h") => {
     expiresIn,
   });
 };
-const permissionsFor = async (roleIds, permissionIds = null) => {
-  if (!roleIds.length && !permissionIds?.length) return [];
+const permissionsFor = async (roleIds) => {
+  if (!roleIds.length) return [];
   const rows = await RolePermission.findAll({
-    where: permissionIds?.length
-      ? { permission_id: { [Op.in]: permissionIds } }
-      : { role_id: { [Op.in]: roleIds } },
+    where: { role_id: { [Op.in]: roleIds } },
     raw: true,
   });
   const merged = new Map();
@@ -102,14 +100,6 @@ const permissionsFor = async (roleIds, permissionIds = null) => {
   return [...merged.values()];
 };
 const userPayload = async (user) => {
-  const assigned = await UserPermission.findAll({
-    where: { user_id: user.id },
-    attributes: ["permission_id"],
-    raw: true,
-  });
-  const permissionIds = assigned
-    .map((row) => Number(row.permission_id))
-    .filter(Number.isInteger);
   const assignments = await UserRole.findAll({ where: { user_id: user.id }, attributes: ["role_id"], raw: true });
   const roleIds = assignments.length
     ? assignments.map((row) => Number(row.role_id)).filter(Number.isInteger)
@@ -124,7 +114,7 @@ const userPayload = async (user) => {
   temporary_password: bool(user.temporary_password),
   password_reset_attempts: Number(user.password_reset_attempts || 0),
   microsoft_payload: user.microsoft_payload || null,
-  permissions: await permissionsFor(roleIds, permissionIds.length ? permissionIds : null),
+  permissions: await permissionsFor(roleIds),
   };
 };
 const seedUserPermissions = async (userId, roleId) => {
